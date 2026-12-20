@@ -39,7 +39,7 @@ button:disabled{opacity:.5;cursor:default}
 <body>
 <main>
 <h1>掲示板</h1>
-<p class="meta">投稿はこのパソコンのブラウザにだけ保存されます。ほかの人とは共有されません。</p>
+<p class="meta">投稿はこのページを開ける全員に公開されます。個人情報や社外秘は書かないでください。</p>
 <p id="status" role="status">読み込んでいます…</p>
 <form id="form" class="card">
   <div class="row">
@@ -58,23 +58,60 @@ button:disabled{opacity:.5;cursor:default}
 <p id="empty" class="meta" hidden></p>
 </main>
 <script>
-// 投稿はこのブラウザの localStorage に保存する
+// 投稿は Supabase に保存する。下のキーは公開用（publishable）で、権限は RLS で閲覧と投稿に限定している
 (() => {
-  const KEY = "bbs-data", subs = [];
-  const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || { posts: {}, replies: {} }; } catch { return { posts: {}, replies: {} }; } };
-  const snap = c => ({ docs: Object.entries(load()[c]).map(([id, d]) => ({ id, data: () => d })).sort((a, b) => b.data().created - a.data().created), metadata: { fromCache: false } });
-  const emit = () => subs.forEach(([c, f]) => f(snap(c)));
-  const change = fn => { const m = load(); fn(m); localStorage.setItem(KEY, JSON.stringify(m)); emit(); };
-  const store = {
-    collection: c => ({
-      add: async d => change(m => m[c][Date.now().toString(36) + Math.random().toString(36).slice(2)] = d),
-      orderBy() { return this; }, limit() { return this; },
-      onSnapshot(f) { subs.push([c, f]); f(snap(c)); }
-    }),
-    doc: p => ({ delete: async () => { const [c, id] = p.split("/"); change(m => delete m[c][id]); } })
-  };
-  addEventListener("storage", e => { if (e.key === KEY) emit(); });
-  window.claude = { use: async k => k === "db" ? store : { id: async () => "local", canEdit: async () => true } };
+  const URL_BASE = "https://jedmhrzfqrsiaukcbhko.supabase.co/rest/v1/";
+  const KEY = "sb_publishable_PLETX4WuR_cCog9-u4CBaQ_XNkzHQpc";
+  const subs = [];
+
+  async function request(path, options = {}) {
+    const res = await fetch(URL_BASE + path, {
+      ...options,
+      cache: "no-store",
+      headers: { apikey: KEY, "Content-Type": "application/json", ...options.headers }
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res;
+  }
+
+  async function pull(sub) {
+    try {
+      const rows = await (await request(`${sub.table}?select=*&order=created_at.desc&limit=${sub.max}`)).json();
+      const text = JSON.stringify(rows);
+      if (text === sub.last) return;
+      sub.last = text;
+      sub.next({
+        metadata: { fromCache: false },
+        docs: rows.map(r => ({ id: r.id, data: () => ({ ...r, postId: r.post_id, created: Date.parse(r.created_at) }) }))
+      });
+    } catch (e) {
+      sub.last = "";
+      sub.error(e);
+    }
+  }
+
+  const collection = table => ({
+    max: 200,
+    orderBy() { return this; },
+    limit(n) { this.max = n; return this; },
+    onSnapshot(next, error) {
+      const sub = { table, max: this.max, next, error, last: "" };
+      subs.push(sub);
+      pull(sub);
+    },
+    async add(d) {
+      const row = table === "posts"
+        ? { name: d.name, cat: d.cat, title: d.title, body: d.body }
+        : { post_id: d.postId, name: d.name, body: d.body };
+      await request(table, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(row) });
+      await Promise.all(subs.filter(s => s.table === table).map(pull));
+    }
+  });
+
+  // 他の人の投稿は10秒ごとに取り込む
+  setInterval(() => { if (!document.hidden) subs.forEach(pull); }, 10000);
+
+  window.claude = { use: async k => k === "db" ? { collection } : { id: async () => null, canEdit: async () => false } };
 })();
 </script>
 <script>
