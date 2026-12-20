@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>掲示板</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#1f2328;--sub:#667085;--line:#dde1e6;--accent:#1f6feb;--on:#fff;--err:#c62828}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15171a;--card:#1f2227;--text:#e8eaed;--sub:#9aa4b2;--line:#343941;--accent:#6ea8ff;--on:#0d1117;--err:#ff8a80}}
+:root[data-theme="dark"]{--bg:#15171a;--card:#1f2227;--text:#e8eaed;--sub:#9aa4b2;--line:#343941;--accent:#6ea8ff;--on:#0d1117;--err:#ff8a80}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.7 system-ui,"Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif}
+main{max-width:720px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:24px;margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:12px}
+input,textarea,select,button{font:inherit;color:inherit}
+input,textarea,select{width:100%;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+textarea{resize:vertical;min-height:80px}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:6px;padding:6px 14px}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.row{display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.row>*{flex:1;min-width:0}
+.row>button{flex:0 0 auto}
+.meta{color:var(--sub);font-size:13px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.tag{border:1px solid var(--line);border-radius:99px;padding:0 10px}
+.title{font-size:17px;margin:6px 0 4px;overflow-wrap:anywhere}
+.body{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px}
+.reply{border-top:1px solid var(--line);padding:10px 0 2px}
+.link{border:0;background:none;padding:0;color:var(--accent)}
+.del{margin-left:auto;border:0;background:none;padding:0;color:var(--sub)}
+#status{color:var(--sub)}
+#status.err{color:var(--err)}
+.replies{margin-top:10px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>掲示板</h1>
+<p class="meta">投稿はこのパソコンのブラウザにだけ保存されます。ほかの人とは共有されません。</p>
+<p id="status" role="status">読み込んでいます…</p>
+<form id="form" class="card">
+  <div class="row">
+    <input id="name" maxlength="30" placeholder="名前（空欄は「名無し」）" aria-label="名前">
+    <select id="cat" aria-label="カテゴリ"><option>お知らせ</option><option>質問</option><option selected>雑談</option></select>
+  </div>
+  <div class="row"><input id="title" maxlength="100" placeholder="タイトル" aria-label="タイトル" required></div>
+  <div class="row"><textarea id="body" maxlength="4000" placeholder="本文" aria-label="本文" required></textarea></div>
+  <button class="primary" id="post" disabled>投稿する</button>
+</form>
+<div class="row">
+  <select id="filter" aria-label="カテゴリで絞り込み"><option value="">すべてのカテゴリ</option><option>お知らせ</option><option>質問</option><option>雑談</option></select>
+  <input id="search" type="search" placeholder="キーワード検索" aria-label="キーワード検索">
+</div>
+<div id="list"></div>
+<p id="empty" class="meta" hidden></p>
+</main>
+<script>
+// 投稿はこのブラウザの localStorage に保存する
+(() => {
+  const KEY = "bbs-data", subs = [];
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || { posts: {}, replies: {} }; } catch { return { posts: {}, replies: {} }; } };
+  const snap = c => ({ docs: Object.entries(load()[c]).map(([id, d]) => ({ id, data: () => d })).sort((a, b) => b.data().created - a.data().created), metadata: { fromCache: false } });
+  const emit = () => subs.forEach(([c, f]) => f(snap(c)));
+  const change = fn => { const m = load(); fn(m); localStorage.setItem(KEY, JSON.stringify(m)); emit(); };
+  const store = {
+    collection: c => ({
+      add: async d => change(m => m[c][Date.now().toString(36) + Math.random().toString(36).slice(2)] = d),
+      orderBy() { return this; }, limit() { return this; },
+      onSnapshot(f) { subs.push([c, f]); f(snap(c)); }
+    }),
+    doc: p => ({ delete: async () => { const [c, id] = p.split("/"); change(m => delete m[c][id]); } })
+  };
+  addEventListener("storage", e => { if (e.key === KEY) emit(); });
+  window.claude = { use: async k => k === "db" ? store : { id: async () => "local", canEdit: async () => true } };
+})();
+</script>
+<script>
+const $ = id => document.getElementById(id);
+let db = null, uid = null, admin = false, posts = [], replies = [], gotPosts = false;
+const open = new Set(), drafts = {}, cards = new Map();
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function status(msg, err) {
+  const s = $("status");
+  s.textContent = msg || "";
+  s.className = err ? "err" : "";
+  s.hidden = !msg;
+}
+const when = t => new Date(Number(t) || 0).toLocaleString("ja-JP", {month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit"});
+const who = () => $("name").value.trim() || "名無し";
+try { $("name").value = localStorage.getItem("bbs-name") || ""; } catch {}
+$("name").addEventListener("input", () => { try { localStorage.setItem("bbs-name", $("name").value); } catch {} });
+
+function failed(e) {
+  status(e && e.code === "invalid_argument" ? "保存できませんでした。閲覧のみの権限の可能性があります。"
+    : e && e.code === "quota_exceeded" ? "保存容量がいっぱいです。古い投稿を削除してください。"
+    : "通信に失敗しました。少し待ってからもう一度お試しください。", true);
+}
+
+// 削除ボタンは2回押しで実行する
+function delButton(item, run) {
+  if (!admin && !(uid && item.uid === uid)) return null;
+  const b = el("button", "del", "削除");
+  b.type = "button";
+  b.onclick = async () => {
+    if (!b.dataset.sure) {
+      b.dataset.sure = "1"; b.textContent = "もう一度押すと削除";
+      setTimeout(() => { delete b.dataset.sure; b.textContent = "削除"; }, 4000);
+      return;
+    }
+    b.disabled = true;
+    try { await run(); } catch (e) { b.disabled = false; failed(e); }
+  };
+  return b;
+}
+
+function meta(item) {
+  const m = el("div", "meta");
+  m.append(el("strong", "", item.name || "名無し"), el("span", "", when(item.created)));
+  return m;
+}
+
+// 返信欄の入力が消えないように、カードは一度だけ作って中身を差し替える
+function makeCard(id) {
+  const root = el("article", "card"), head = el("div"), toggle = el("button", "link"),
+        box = el("div", "replies"), items = el("div"), f = el("form"),
+        text = el("textarea"), send = el("button", "primary", "返信する");
+  toggle.type = "button";
+  text.required = true; text.maxLength = 2000; text.placeholder = "返信を入力"; text.setAttribute("aria-label", "返信");
+  text.value = drafts[id] || "";
+  text.oninput = () => drafts[id] = text.value;
+  const r = el("div", "row"); r.append(text);
+  f.append(r, send); box.append(items, f); root.append(head, toggle, box);
+  toggle.onclick = () => { open.has(id) ? open.delete(id) : open.add(id); render(); };
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const body = text.value.trim();
+    if (!body || !db) return;
+    send.disabled = true;
+    try {
+      await db.collection("replies").add({ postId: id, name: who(), body, uid, created: Date.now() });
+      text.value = ""; drafts[id] = ""; status("");
+    } catch (e) { failed(e); }
+    send.disabled = false;
+  };
+  return { root, head, toggle, box, items, sig: "" };
+}
+
+function render() {
+  const cat = $("filter").value, q = $("search").value.trim().toLowerCase();
+  const shown = posts.filter(p => {
+    if (cat && p.cat !== cat) return false;
+    if (!q) return true;
+    const texts = [p.title, p.body, p.name, ...replies.filter(r => r.postId === p.id).map(r => r.body)];
+    return texts.join("\n").toLowerCase().includes(q);
+  });
+  const list = $("list");
+  const ids = new Set(shown.map(p => p.id));
+  for (const [id, c] of cards) if (!ids.has(id)) c.root.remove();
+  let prev = null;
+  for (const p of shown) {
+    let c = cards.get(p.id);
+    if (!c) cards.set(p.id, c = makeCard(p.id));
+    const rs = replies.filter(r => r.postId === p.id).sort((a, b) => a.created - b.created);
+    const sig = JSON.stringify([p, rs, uid, admin]);
+    if (sig !== c.sig) {
+      c.sig = sig;
+      const m = meta(p);
+      m.prepend(el("span", "tag", p.cat));
+      const d = delButton(p, async () => {
+        await db.doc("posts/" + p.id).delete();
+        for (const r of rs) if (admin || r.uid === uid) await db.doc("replies/" + r.id).delete();
+      });
+      if (d) m.append(d);
+      c.head.replaceChildren(m, el("h2", "title", p.title), el("p", "body", p.body));
+      c.items.replaceChildren(...rs.map(r => {
+        const w = el("div", "reply"), rm = meta(r);
+        const rd = delButton(r, () => db.doc("replies/" + r.id).delete());
+        if (rd) rm.append(rd);
+        w.append(rm, el("p", "body", r.body));
+        return w;
+      }));
+    }
+    c.box.hidden = !open.has(p.id);
+    c.toggle.textContent = open.has(p.id) ? "返信を閉じる" : `返信 ${rs.length}件`;
+    c.toggle.setAttribute("aria-expanded", open.has(p.id));
+    const next = prev ? prev.nextSibling : list.firstChild;
+    if (c.root !== next) list.insertBefore(c.root, next);
+    prev = c.root;
+  }
+  $("empty").hidden = !gotPosts || shown.length > 0;
+  $("empty").textContent = posts.length ? "条件に合う投稿はありません。" : "まだ投稿がありません。最初の投稿をしてみましょう。";
+}
+
+$("filter").onchange = render;
+$("search").oninput = render;
+$("form").onsubmit = async ev => {
+  ev.preventDefault();
+  const title = $("title").value.trim(), body = $("body").value.trim();
+  if (!db) return;
+  if (!title || !body) return status("タイトルと本文を入力してください。", true);
+  $("post").disabled = true;
+  try {
+    await db.collection("posts").add({ name: who(), cat: $("cat").value, title, body, uid, created: Date.now() });
+    $("title").value = ""; $("body").value = ""; status("");
+  } catch (e) { failed(e); }
+  $("post").disabled = false;
+};
+
+const FIELDS = ["title", "body", "cat", "filter", "search"];
+window.claude?.hot?.snapshot(() => ({ v: FIELDS.map(i => $(i).value), drafts, open: [...open] }));
+function restore(d) {
+  if (!d?.v) return;
+  FIELDS.forEach((i, n) => $(i).value = d.v[n]);
+  Object.assign(drafts, d.drafts);
+  d.open.forEach(id => open.add(id));
+}
+
+async function start(data) {
+  restore(data);
+  const timer = setTimeout(() => status("データに接続できません。しばらくお待ちください。", true), 10000);
+  const [store, user] = await Promise.all([window.claude?.use("db"), window.claude?.use("user")]);
+  if (!store) {
+    clearTimeout(timer);
+    return status("この画面では掲示板を利用できません。claude.ai にサインインして開いてください。", true);
+  }
+  db = store;
+  uid = (await user?.id()) ?? null;
+  admin = (await user?.canEdit()) ?? false;
+  $("post").disabled = false;
+  const fail = e => { clearTimeout(timer); failed(e); };
+  const rows = s => s.docs.map(d => ({ ...d.data(), id: d.id }));
+  db.collection("posts").orderBy("created", "desc").limit(200).onSnapshot(s => {
+    posts = rows(s); gotPosts = true;
+    if (!s.metadata.fromCache) { clearTimeout(timer); status(""); }
+    render();
+  }, fail);
+  db.collection("replies").orderBy("created", "desc").limit(1000).onSnapshot(s => {
+    replies = rows(s); render();
+  }, fail);
+}
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+</script>
+</body>
+</html>
